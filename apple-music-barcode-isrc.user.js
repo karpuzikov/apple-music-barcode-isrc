@@ -2,14 +2,16 @@
 // @name          Apple Music Barcodes/ISRCs
 // @namespace     applemusic.barcode.isrc
 // @description   Get Barcodes/ISRCs/etc. from Apple Music pages
-// @version       0.30
+// @version       0.31
 // @match         https://music.apple.com/*
 // @match         https://web.archive.org/web/*music.apple.com/*
 // @exclude-match https://music.apple.com/includes/commerce/fetch-proxy.html
 // @run-at        document-idle
 // @grant         GM_xmlhttpRequest
-// @updateURL     https://raw.githubusercontent.com/karpuzikov/apple-music-barcode-isrc/master/apple-music-barcode-isrc.user.js?v=0.30
-// @downloadURL   https://raw.githubusercontent.com/karpuzikov/apple-music-barcode-isrc/master/apple-music-barcode-isrc.user.js?v=0.30
+// @connect       apple.com
+// @connect       archive.org
+// @updateURL     https://raw.githubusercontent.com/karpuzikov/apple-music-barcode-isrc/master/apple-music-barcode-isrc.user.js?v=0.31
+// @downloadURL   https://raw.githubusercontent.com/karpuzikov/apple-music-barcode-isrc/master/apple-music-barcode-isrc.user.js?v=0.31
 // ==/UserScript==
 
 (async () => {
@@ -438,11 +440,11 @@
     }
 
     // Archived pages carry Apple's own API response in the shoebox cache,
-    // so removed albums still show barcode/ISRCs from the snapshot.
+    // so removed albums still show barcode/ISRCs from a snapshot.
     // shortcut: only the shoebox format (pages archived ~2019-2022); newer
     // snapshots use serialized-server-data, add it when one fails.
-    function readAppleMusicApiResponseFromWaybackSnapshot(albumId) {
-        const shoeboxElement = document.getElementById(
+    function readAppleMusicApiResponseFromShoebox(pageDocument, albumId) {
+        const shoeboxElement = pageDocument.getElementById(
             'shoebox-media-api-cache-amp-music'
         );
 
@@ -468,6 +470,69 @@
 
         throw new Error(
             `Album ${albumId} not found in this archived page`
+        );
+    }
+
+    // Removed release: Apple returns 404, so read the newest shoebox-era
+    // Wayback Machine snapshot of the same page instead.
+    // shortcut: tries only the visited URL and the slugless URL; snapshots
+    // saved under a different slug or storefront are not found.
+    async function fetchAppleMusicApiResponseFromWaybackMachine(
+        country,
+        albumId,
+        appleMusicPathname
+    ) {
+        const candidateAppleMusicUrls = [
+            ...new Set([
+                `music.apple.com${appleMusicPathname}`,
+                `music.apple.com/${country}/album/${albumId}`
+            ])
+        ];
+
+        for (const appleMusicUrl of candidateAppleMusicUrls) {
+            const availability = JSON.parse(
+                await fetchText(
+                    'https://archive.org/wayback/available?timestamp=20210101&url=' +
+                    encodeURIComponent(appleMusicUrl)
+                )
+            );
+
+            const closestSnapshot =
+                availability.archived_snapshots?.closest;
+
+            if (!closestSnapshot?.available) {
+                continue;
+            }
+
+            const snapshotUrl =
+                `https://web.archive.org/web/${closestSnapshot.timestamp}/https://${appleMusicUrl}`;
+
+            const snapshotHtml = await fetchText(
+                `https://web.archive.org/web/${closestSnapshot.timestamp}id_/https://${appleMusicUrl}`
+            );
+
+            const snapshotDocument = new DOMParser().parseFromString(
+                snapshotHtml,
+                'text/html'
+            );
+
+            try {
+                return {
+                    ...readAppleMusicApiResponseFromShoebox(
+                        snapshotDocument,
+                        albumId
+                    ),
+                    archivedSnapshotUrl: snapshotUrl
+                };
+            } catch (error) {
+                throw new Error(
+                    `Removed from Apple Music; snapshot ${snapshotUrl} has no usable data: ${error.message}`
+                );
+            }
+        }
+
+        throw new Error(
+            'Removed from Apple Music and no Wayback Machine snapshot found'
         );
     }
 
@@ -846,13 +911,32 @@
                 );
             }
 
-            const json = isWaybackMachineSnapshot
-                ? readAppleMusicApiResponseFromWaybackSnapshot(albumId)
-                : await fetchAppleMusicCatalogEntry(
-                    country,
-                    entryType,
+            let json;
+
+            if (isWaybackMachineSnapshot) {
+                json = readAppleMusicApiResponseFromShoebox(
+                    document,
                     albumId
                 );
+            } else {
+                try {
+                    json = await fetchAppleMusicCatalogEntry(
+                        country,
+                        entryType,
+                        albumId
+                    );
+                } catch (error) {
+                    if (!error.message.startsWith('HTTP 404')) {
+                        throw error;
+                    }
+
+                    json = await fetchAppleMusicApiResponseFromWaybackMachine(
+                        country,
+                        albumId,
+                        appleMusicPathname
+                    );
+                }
+            }
 
             if (json.errors?.length) {
                 throw new Error(
@@ -1086,6 +1170,12 @@
                     results,
                     'Copyright',
                     album.copyright
+                );
+
+                addMetadata(
+                    results,
+                    'Archived snapshot',
+                    json.archivedSnapshotUrl
                 );
 
                 const linkContainer =
