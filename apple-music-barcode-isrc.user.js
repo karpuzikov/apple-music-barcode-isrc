@@ -2,13 +2,14 @@
 // @name          Apple Music Barcodes/ISRCs
 // @namespace     applemusic.barcode.isrc
 // @description   Get Barcodes/ISRCs/etc. from Apple Music pages
-// @version       0.29
+// @version       0.30
 // @match         https://music.apple.com/*
+// @match         https://web.archive.org/web/*music.apple.com/*
 // @exclude-match https://music.apple.com/includes/commerce/fetch-proxy.html
 // @run-at        document-idle
 // @grant         GM_xmlhttpRequest
-// @updateURL     https://raw.githubusercontent.com/karpuzikov/apple-music-barcode-isrc/master/apple-music-barcode-isrc.user.js?v=0.29
-// @downloadURL   https://raw.githubusercontent.com/karpuzikov/apple-music-barcode-isrc/master/apple-music-barcode-isrc.user.js?v=0.29
+// @updateURL     https://raw.githubusercontent.com/karpuzikov/apple-music-barcode-isrc/master/apple-music-barcode-isrc.user.js?v=0.30
+// @downloadURL   https://raw.githubusercontent.com/karpuzikov/apple-music-barcode-isrc/master/apple-music-barcode-isrc.user.js?v=0.30
 // ==/UserScript==
 
 (async () => {
@@ -404,6 +405,72 @@
         );
     }
 
+    async function fetchAppleMusicCatalogEntry(country, entryType, albumId) {
+        const appleToken =
+            await getAppleMusicToken();
+
+        const apiType =
+            entryType === 'music-video'
+                ? 'music-videos'
+                : 'albums';
+
+        const url =
+            `${BASE_URL}/catalog/${country}/${apiType}/${albumId}`;
+
+        const response = await fetchText(
+            url,
+            {
+                method: 'GET',
+                mode: 'cors',
+                credentials: 'include',
+
+                headers: {
+                    Authorization:
+                        `Bearer ${appleToken}`,
+
+                    Origin:
+                        new URL(BASE_URL).origin
+                }
+            }
+        );
+
+        return JSON.parse(response);
+    }
+
+    // Archived pages carry Apple's own API response in the shoebox cache,
+    // so removed albums still show barcode/ISRCs from the snapshot.
+    // shortcut: only the shoebox format (pages archived ~2019-2022); newer
+    // snapshots use serialized-server-data, add it when one fails.
+    function readAppleMusicApiResponseFromWaybackSnapshot(albumId) {
+        const shoeboxElement = document.getElementById(
+            'shoebox-media-api-cache-amp-music'
+        );
+
+        if (!shoeboxElement) {
+            throw new Error(
+                'This archived page has no Apple Music data (shoebox cache missing)'
+            );
+        }
+
+        const cache = JSON.parse(shoeboxElement.textContent);
+
+        for (const cachedResponseText of Object.values(cache)) {
+            const cachedResponse = JSON.parse(cachedResponseText);
+            const data = cachedResponse.d || cachedResponse.data;
+
+            if (
+                Array.isArray(data) &&
+                data.some(item => item.id === albumId)
+            ) {
+                return { data };
+            }
+        }
+
+        throw new Error(
+            `Album ${albumId} not found in this archived page`
+        );
+    }
+
     function formatValue(value) {
         return Array.isArray(value)
             ? value.join(', ')
@@ -740,7 +807,18 @@
                 escListener
             );
 
-            const parts = location.pathname
+            const isWaybackMachineSnapshot =
+                location.hostname === 'web.archive.org';
+
+            // Wayback path: /web/<timestamp>/https://music.apple.com/<country>/album/<id>
+            const appleMusicPathname = isWaybackMachineSnapshot
+                ? location.pathname.replace(
+                    /^\/web\/[^/]+\/(?:https?:\/\/)?music\.apple\.com/i,
+                    ''
+                )
+                : location.pathname;
+
+            const parts = appleMusicPathname
                 .split('/')
                 .filter(Boolean);
 
@@ -768,35 +846,13 @@
                 );
             }
 
-            const appleToken =
-                await getAppleMusicToken();
-
-            const apiType =
-                entryType === 'music-video'
-                    ? 'music-videos'
-                    : 'albums';
-
-            const url =
-                `${BASE_URL}/catalog/${country}/${apiType}/${albumId}`;
-
-            const response = await fetchText(
-                url,
-                {
-                    method: 'GET',
-                    mode: 'cors',
-                    credentials: 'include',
-
-                    headers: {
-                        Authorization:
-                            `Bearer ${appleToken}`,
-
-                        Origin:
-                            new URL(BASE_URL).origin
-                    }
-                }
-            );
-
-            const json = JSON.parse(response);
+            const json = isWaybackMachineSnapshot
+                ? readAppleMusicApiResponseFromWaybackSnapshot(albumId)
+                : await fetchAppleMusicCatalogEntry(
+                    country,
+                    entryType,
+                    albumId
+                );
 
             if (json.errors?.length) {
                 throw new Error(

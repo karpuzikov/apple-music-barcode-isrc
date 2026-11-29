@@ -14,6 +14,7 @@ Allows reading barcodes, ISRCs, and other metadata from Apple Music release page
 - One-click **Copy Tracklist** button that copies MusicBrainz Track Parser format: `No. Title - Artist`
 - Improved styling and error handling
 - More robust Apple Music token detection
+- Works on Wayback Machine snapshots of Apple Music album pages (reads barcode/ISRCs of removed albums from the archived page)
 
 ## Installing
 
