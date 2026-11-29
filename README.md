@@ -15,6 +15,7 @@ Allows reading barcodes, ISRCs, and other metadata from Apple Music release page
 - Improved styling and error handling
 - More robust Apple Music token detection
 - Works on Wayback Machine snapshots of Apple Music album pages (reads barcode/ISRCs of removed albums from the archived page)
+- On removed releases (Apple returns 404) automatically reads barcode/ISRCs from the newest 2019-2022 Wayback Machine snapshot, if one exists
 
 ## Installing
 
